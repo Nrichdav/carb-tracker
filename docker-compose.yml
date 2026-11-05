@@ -1,0 +1,102 @@
+# Carb Tracker app server. It uses the Ollama that already runs on this machine,
+# so there is no second model server competing for the GPU.
+#
+#   ollama pull qwen2.5vl:7b                                   # one-time model download (on the host)
+#   docker compose up -d --build
+#   docker compose exec app python -m app.manage add-user --name Sam --role user
+#   docker compose exec app python -m app.manage add-user --name Alex --role caretaker
+#
+# Then open http://localhost:8000/app/ (or put Tailscale in front, see README.md).
+#
+# network_mode: host lets the container reach Ollama at localhost:11434 without
+# making Ollama listen on your network. The app itself binds to 127.0.0.1 only.
+#
+# --- Real-time CGM/implant monitoring (optional, brand-agnostic) ---------
+# `nightscout` + `cgm-bridge` below pull live glucose from whatever sensor he
+# has (Dexcom, Libre, Medtronic, Eversense/Glooko, ...) and feed it into the
+# app's existing NIGHTSCOUT_URL integration, which already polls Nightscout
+# every few minutes and pushes an urgent-low/high alert to caretakers. The
+# app and the dashboard never talk to the sensor maker's cloud directly —
+# only `cgm-bridge` does, and only pulls (read-only) into your own Nightscout.
+#
+# To enable:
+#   1. Uncomment the `mongo`, `nightscout`, and `cgm-bridge` services below.
+#   2. Set CGM_BRIDGE_DRIVER to match his sensor (see README.md for the list
+#      and the credentials each driver needs), and fill in the matching
+#      CGM_* variables in a `.env` file next to this compose file (keep that
+#      file out of git — it holds his sensor-account login).
+#   3. Set NIGHTSCOUT_URL: http://nightscout:1337 and NIGHTSCOUT_TOKEN under
+#      the `app` service's environment, uncommented below.
+#   4. docker compose up -d --build
+
+services:
+  app:
+    build: ./server
+    restart: unless-stopped
+    network_mode: host
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000"]
+    environment:
+      VISION_MODE: ollama
+      OLLAMA_URL: http://127.0.0.1:11434
+      VISION_MODEL: qwen2.5vl:7b
+      # Optional extras (leave unset to disable):
+      # NTFY_URL: http://127.0.0.1:2586/carb-alerts
+      # NIGHTSCOUT_URL: http://127.0.0.1:1337        # or http://nightscout:1337 if using the bridge below
+      # NIGHTSCOUT_TOKEN: your-read-token
+    volumes:
+      - carb-data:/data
+    # depends_on:
+    #   - nightscout
+
+  # --- Uncomment to enable real-time CGM monitoring (see note above) -----
+  # mongo:
+  #   image: mongo:7
+  #   restart: unless-stopped
+  #   volumes:
+  #     - cgm-mongo:/data/db
+  #
+  # nightscout:
+  #   image: nightscout/cgm-remote-monitor:latest
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - mongo
+  #   environment:
+  #     MONGO_CONNECTION: mongodb://mongo:27017/nightscout
+  #     API_SECRET: ${NIGHTSCOUT_API_SECRET}          # >=12 chars; also use this as NIGHTSCOUT_TOKEN on `app`
+  #     DISPLAY_UNITS: mg/dl
+  #     AUTH_DEFAULT_ROLES: denied                     # read requires a token; nothing is public
+  #     ENABLE: ""                                     # no extra plugins needed, this app reads sgv.json only
+  #   # Not published to the host network on purpose — only `app` and `cgm-bridge`
+  #   # reach it, over the compose network. No port mapping here.
+  #
+  # cgm-bridge:
+  #   # One image, many brands: nightscout-connect auto-detects a source from
+  #   # whichever CGM_* variables are set, so this stays the same regardless
+  #   # of which sensor he's on. See README.md for the variables each brand needs.
+  #   image: nightscout/nightscout-connect:latest
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - nightscout
+  #   environment:
+  #     NS: http://nightscout:1337
+  #     NS_API_HASH: ${NIGHTSCOUT_API_SECRET}
+  #     # --- set only the block for his actual sensor, leave the rest unset ---
+  #     # Dexcom Share (G6/G7):
+  #     # DEXCOM_USERNAME: ${CGM_DEXCOM_USERNAME}
+  #     # DEXCOM_PASSWORD: ${CGM_DEXCOM_PASSWORD}
+  #     # DEXCOM_SERVER: eu                            # or "us"
+  #     # Freestyle Libre (LibreView / LibreLinkUp):
+  #     # LIBRE_LINK_UP_USERNAME: ${CGM_LIBRE_USERNAME}
+  #     # LIBRE_LINK_UP_PASSWORD: ${CGM_LIBRE_PASSWORD}
+  #     # LIBRE_LINK_UP_REGION: US
+  #     # Medtronic CareLink:
+  #     # CARELINK_USERNAME: ${CGM_CARELINK_USERNAME}
+  #     # CARELINK_PASSWORD: ${CGM_CARELINK_PASSWORD}
+  #     # Glooko (covers Eversense implant accounts, among others):
+  #     # GLOOKO_EMAIL: ${CGM_GLOOKO_EMAIL}
+  #     # GLOOKO_PASSWORD: ${CGM_GLOOKO_PASSWORD}
+  #     # GLOOKO_SERVER: us
+
+volumes:
+  carb-data:
+  # cgm-mongo:
